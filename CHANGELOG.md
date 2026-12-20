@@ -1,4 +1,4 @@
-## Unreleased
+## 1.2.0
  - Added `--format json` and `--output <file>` to export results, e.g. for dashboards or CI tools.
  - Added `analyzeUnusedDependencies`, `analyzeUnusedWidgets` and `analyzeUnusedIntlKeys`, which return structured results instead of printing.
  - Clarified in the README that any localization class name is supported.

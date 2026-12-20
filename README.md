@@ -19,7 +19,7 @@ Add as a dev dependency:
 
 ```yaml
 dev_dependencies:
-  pubghost: ^1.0.7
+  pubghost: ^1.2.0
 ```
 
 Then get packages:
