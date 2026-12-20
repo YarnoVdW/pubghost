@@ -2,16 +2,33 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:yaml/yaml.dart';
 
+import 'src/report.dart';
+
+export 'src/report.dart';
+
 const packageName = 'pubghost';
 
-/// Scans `pubspec.yaml` dependencies vs `lib/` imports to report unused packages.
-Future<bool> checkUnusedDependencies() async {
+Future<bool> _printText(Future<CheckResult> analysis) async {
+  final result = await analysis;
+  print(formatText(result));
+  return result.passed;
+}
+
+/// Scans `pubspec.yaml` dependencies vs `lib/` imports, prints unused packages
+/// and returns whether the check passed. See [analyzeUnusedDependencies].
+Future<bool> checkUnusedDependencies() =>
+    _printText(analyzeUnusedDependencies());
+
+/// Scans `pubspec.yaml` dependencies vs `lib/` imports to find unused packages.
+Future<CheckResult> analyzeUnusedDependencies() async {
+  const check = CheckType.deps;
   final projectDir = Directory.current;
 
   final pubspecFile = File('${projectDir.path}/pubspec.yaml');
   if (!pubspecFile.existsSync()) {
-    print('No pubspec.yaml found in current directory.');
-    return false;
+    return const CheckResult.skipped(
+        check, 'No pubspec.yaml found in current directory.',
+        passed: false);
   }
 
   final yaml = loadYaml(pubspecFile.readAsStringSync());
@@ -19,8 +36,8 @@ Future<bool> checkUnusedDependencies() async {
   final devDeps = <String>[...?yaml['dev_dependencies']?.keys];
 
   if (deps.isEmpty && devDeps.isEmpty) {
-    print('No dependencies found in pubspec.yaml.');
-    return true;
+    return const CheckResult.skipped(
+        check, 'No dependencies found in pubspec.yaml.');
   }
 
   final ignoredDeps = yaml[packageName]?['ignore_dependencies'];
@@ -58,36 +75,31 @@ Future<bool> checkUnusedDependencies() async {
   final unusedDevDeps = devDeps.where((d) => !usedPackages.contains(d)).toList()
     ..sort();
 
-  if (unusedDeps.isEmpty && unusedDevDeps.isEmpty) {
-    print('✅ All packages are used.');
-    return true;
-  } else {
-    if (unusedDeps.isNotEmpty) {
-      print('⚠️  Unused dependencies (${unusedDeps.length}):');
-      for (final dep in unusedDeps) {
-        print(' - $dep');
-      }
-    }
-    if (unusedDevDeps.isNotEmpty) {
-      print('⚠️  Unused dev_dependencies (${unusedDevDeps.length}):');
-      for (final dep in unusedDevDeps) {
-        print(' - $dep');
-      }
-    }
-    return false;
-  }
+  final unused = [
+    for (final dep in unusedDeps) UnusedItem(dep, kind: 'dependency'),
+    for (final dep in unusedDevDeps) UnusedItem(dep, kind: 'dev_dependency'),
+  ];
+  return CheckResult(check, passed: unused.isEmpty, unused: unused);
 }
 
-/// Scans your project’s `lib/` for class declarations and reports classes never referenced elsewhere.
-Future<bool> checkUnusedWidgets() async {
+/// Scans your project’s `lib/` for class declarations, prints classes never
+/// referenced elsewhere and returns whether the check passed.
+/// See [analyzeUnusedWidgets].
+Future<bool> checkUnusedWidgets() => _printText(analyzeUnusedWidgets());
+
+/// Scans your project’s `lib/` for class declarations never referenced
+/// elsewhere.
+Future<CheckResult> analyzeUnusedWidgets() async {
+  const check = CheckType.widgets;
   final projectDir = Directory.current;
   final pubspecFile = File('${projectDir.path}/pubspec.yaml');
   final ignoredExactClasses = <String>{};
   final ignoredPatterns = <RegExp>[];
 
   if (!pubspecFile.existsSync()) {
-    print('No pubspec.yaml found in current directory.');
-    return false;
+    return const CheckResult.skipped(
+        check, 'No pubspec.yaml found in current directory.',
+        passed: false);
   }
 
   if (pubspecFile.existsSync()) {
@@ -143,8 +155,7 @@ Future<bool> checkUnusedWidgets() async {
   }
 
   if (definedClasses.isEmpty) {
-    print('No classes found in the project.');
-    return true;
+    return const CheckResult.skipped(check, 'No classes found in the project.');
   }
 
   final usedClasses = <String>{};
@@ -186,21 +197,15 @@ Future<bool> checkUnusedWidgets() async {
     return true;
   }).toList();
 
-  if (unusedClasses.isEmpty) {
-    print('✅ All classes are used.');
-    return true;
-  } else {
-    print('⚠️  Unused classes (${unusedClasses.length}):');
-    for (final className in unusedClasses) {
-      final location = definedClasses[className]!;
-      final relativePath = location.filePath
-          .replaceFirst(projectDir.path, '')
-          .replaceFirst('/', '');
-      print(
-          ' - $className ($relativePath:${location.line}:${location.column})');
-    }
-    return false;
-  }
+  final unused = unusedClasses.map((className) {
+    final location = definedClasses[className]!;
+    final relativePath = location.filePath
+        .replaceFirst(projectDir.path, '')
+        .replaceFirst('/', '');
+    return UnusedItem(className,
+        file: relativePath, line: location.line, column: location.column);
+  }).toList();
+  return CheckResult(check, passed: unused.isEmpty, unused: unused);
 }
 
 /// Strips comments from the given code, preserving line breaks inside
@@ -216,8 +221,16 @@ String _stripComments(String code) {
   return withoutBlockComments.replaceAll(lineComments, '');
 }
 
-/// Scans keys from `.arb` files and reports keys not referenced in code via common l10n access patterns (e.g., `S.of(context).keyName`, `AppLocalizations.current.keyName`, `context.l10n.keyName`).
-Future<bool> checkUnusedIntlKeys() async {
+/// Scans keys from `.arb`/`.json` translation files, prints keys not
+/// referenced in code and returns whether the check passed.
+/// See [analyzeUnusedIntlKeys].
+Future<bool> checkUnusedIntlKeys() => _printText(analyzeUnusedIntlKeys());
+
+/// Scans keys from `.arb`/`.json` translation files that are not referenced
+/// in code via member access (e.g. `S.of(context).keyName`,
+/// `context.l10n.keyName`) or a translation accessor (e.g. `'keyName'.tr`).
+Future<CheckResult> analyzeUnusedIntlKeys() async {
+  const check = CheckType.intl;
   final projectDir = Directory.current;
   final pubspecFile = File('${projectDir.path}/pubspec.yaml');
 
@@ -251,13 +264,13 @@ Future<bool> checkUnusedIntlKeys() async {
   }
 
   if (arbFiles.isEmpty && jsonPath == null) {
-    print('No translation files found. Skipping intl key check.');
-    return true;
+    return const CheckResult.skipped(
+        check, 'No translation files found. Skipping intl key check.');
   }
 
   if (jsonFiles.isEmpty && jsonPath != null) {
-    print('No JSON files found. Skipping intl key check.');
-    return true;
+    return const CheckResult.skipped(
+        check, 'No JSON files found. Skipping intl key check.');
   }
 
   final allKeys = <String>{};
@@ -284,8 +297,8 @@ Future<bool> checkUnusedIntlKeys() async {
   }
 
   if (allKeys.isEmpty) {
-    print('No intl keys found in ARB or JSON files.');
-    return true;
+    return const CheckResult.skipped(
+        check, 'No intl keys found in ARB or JSON files.');
   }
 
   final dartFiles = projectDir
@@ -303,8 +316,8 @@ Future<bool> checkUnusedIntlKeys() async {
   }).toList();
 
   if (dartFiles.isEmpty) {
-    print('No Dart files to scan for intl usage.');
-    return true;
+    return const CheckResult.skipped(
+        check, 'No Dart files to scan for intl usage.');
   }
 
   final buffer = StringBuffer();
@@ -346,16 +359,10 @@ Future<bool> checkUnusedIntlKeys() async {
   final unusedTranslations =
       allKeys.where((key) => !usedKeys.contains(key)).toList();
 
-  if (unusedTranslations.isEmpty) {
-    print('✅ All intl keys are used.');
-    return true;
-  } else {
-    print('⚠️  Unused intl keys (${unusedTranslations.length}):');
-    for (final k in unusedTranslations..sort()) {
-      print(' - $k');
-    }
-    return false;
-  }
+  final unused = [
+    for (final key in unusedTranslations..sort()) UnusedItem(key),
+  ];
+  return CheckResult(check, passed: unused.isEmpty, unused: unused);
 }
 
 /// Checks if a string looks like a regex pattern.

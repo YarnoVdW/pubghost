@@ -32,6 +32,32 @@ void main() {
       expect(run.output.join('\n'), isNot(contains(' - usedKey')));
     });
 
+    test('detects keys accessed through a custom localization class name',
+        () async {
+      await project.writePubspec('name: sample');
+      await project.writeFile('lib/l10n/app_en.arb', '''
+{
+  "viaOf": "Hello",
+  "viaCurrent": "Hi",
+  "orphanKey": "Bye"
+}
+''');
+      await project.writeFile('lib/main.dart', '''
+void main() {
+  print(Localization.of(context).viaOf);
+  print(Localization.current.viaCurrent);
+}
+''');
+
+      final run = await runInProject(project, checkUnusedIntlKeys);
+      final output = run.output.join('\n');
+
+      expect(run.result, isFalse);
+      expect(output, contains(' - orphanKey'));
+      expect(output, isNot(contains(' - viaOf')));
+      expect(output, isNot(contains(' - viaCurrent')));
+    });
+
     test('ignores keys only seen in generated l10n output', () async {
       await project.writePubspec('name: sample');
       await project.writeFile(
